@@ -1,0 +1,2 @@
+# Separação de faixas. Instale o torch antes (CPU ou CUDA), veja o README.
+demucs==4.0.1

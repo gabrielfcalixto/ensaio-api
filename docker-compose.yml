@@ -1,0 +1,28 @@
+services:
+  api:
+    build:
+      context: .
+      args:
+        TORCH_INDEX: cpu          # troque para cu121 se tiver GPU NVIDIA
+        DEMUCS_MODEL: htdemucs_6s
+    ports:
+      - "8000:8000"
+    environment:
+      SEPARATOR: demucs
+      DEMUCS_MODEL: htdemucs_6s
+      DEMUCS_DEVICE: cpu          # cuda com GPU
+      MAX_UPLOAD_MB: 50
+      API_KEY: ""                 # defina para exigir o header X-API-Key
+    volumes:
+      - ensaio-data:/data
+    # Com GPU NVIDIA, descomente:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+
+volumes:
+  ensaio-data:
