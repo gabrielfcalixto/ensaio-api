@@ -36,6 +36,12 @@ def init() -> None:
             )
             """
         )
+        # Migrações simples para bancos criados por versões anteriores
+        cols = {r["name"] for r in _db.execute("PRAGMA table_info(songs)").fetchall()}
+        if "takes" not in cols:
+            _db.execute("ALTER TABLE songs ADD COLUMN takes TEXT")
+        if "separate" not in cols:
+            _db.execute("ALTER TABLE songs ADD COLUMN separate INTEGER NOT NULL DEFAULT 1")
         _db.commit()
 
 
@@ -45,14 +51,17 @@ def _row(r: sqlite3.Row | None) -> dict[str, Any] | None:
     d = dict(r)
     d["analysis"] = json.loads(d["analysis"]) if d["analysis"] else None
     d["stems"] = json.loads(d["stems"]) if d["stems"] else []
+    d["takes"] = json.loads(d["takes"]) if d.get("takes") else []
+    d["separate"] = bool(d.get("separate", 1))
     return d
 
 
-def create(song_id: str, title: str, filename: str) -> dict[str, Any]:
+def create(song_id: str, title: str, filename: str, separate: bool = True) -> dict[str, Any]:
     with _lock:
         _db.execute(
-            "INSERT INTO songs (id, title, filename, status, stage, created_at) VALUES (?, ?, ?, 'queued', 'Na fila', ?)",
-            (song_id, title, filename, time.time()),
+            "INSERT INTO songs (id, title, filename, status, stage, separate, created_at)"
+            " VALUES (?, ?, ?, 'queued', 'Na fila', ?, ?)",
+            (song_id, title, filename, int(separate), time.time()),
         )
         _db.commit()
     return get(song_id)  # type: ignore[return-value]
@@ -81,7 +90,7 @@ def pending_ids() -> list[str]:
 def update(song_id: str, **fields: Any) -> None:
     if not fields:
         return
-    for k in ("analysis", "stems"):
+    for k in ("analysis", "stems", "takes"):
         if k in fields and fields[k] is not None:
             fields[k] = json.dumps(fields[k])
     cols = ", ".join(f"{k} = ?" for k in fields)
@@ -94,3 +103,28 @@ def delete(song_id: str) -> None:
     with _lock:
         _db.execute("DELETE FROM songs WHERE id = ?", (song_id,))
         _db.commit()
+
+
+def add_take(song_id: str, take: dict[str, Any]) -> None:
+    """Adiciona a gravação à lista de takes e às faixas, de forma atômica."""
+    with _lock:
+        r = _db.execute("SELECT stems, takes FROM songs WHERE id = ?", (song_id,)).fetchone()
+        stems = json.loads(r["stems"]) if r["stems"] else []
+        takes = json.loads(r["takes"]) if r["takes"] else []
+        stems.append(take["id"])
+        takes.append(take)
+        _db.execute("UPDATE songs SET stems = ?, takes = ? WHERE id = ?", (json.dumps(stems), json.dumps(takes), song_id))
+        _db.commit()
+
+
+def remove_take(song_id: str, take_id: str) -> bool:
+    with _lock:
+        r = _db.execute("SELECT stems, takes FROM songs WHERE id = ?", (song_id,)).fetchone()
+        stems = [s for s in (json.loads(r["stems"]) if r["stems"] else []) if s != take_id]
+        takes = json.loads(r["takes"]) if r["takes"] else []
+        kept = [t for t in takes if t["id"] != take_id]
+        if len(kept) == len(takes):
+            return False
+        _db.execute("UPDATE songs SET stems = ?, takes = ? WHERE id = ?", (json.dumps(stems), json.dumps(kept), song_id))
+        _db.commit()
+        return True

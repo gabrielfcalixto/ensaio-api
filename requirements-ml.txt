@@ -1,2 +1,3 @@
-# Separação de faixas. Instale o torch antes (CPU ou CUDA), veja o README.
-demucs==4.0.1
+# Separação de faixas (BS-RoFormer + Demucs). Instale o torch antes, veja o README.
+# Use audio-separator[gpu] em servidor com GPU NVIDIA.
+audio-separator[cpu]>=0.48

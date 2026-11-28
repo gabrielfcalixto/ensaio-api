@@ -30,16 +30,20 @@ def process(song_id: str) -> None:
     src = config.UPLOAD_DIR / song["filename"]
     out_dir = config.STEMS_DIR / song_id
     try:
-        db.update(song_id, status="processing", stage="Separando faixas", error=None)
-        stems = audio.separate(src, out_dir)
-        db.update(song_id, stems=stems, stage="Analisando BPM, tom e acordes")
-
-        harmonic = out_dir / "_harmonic.wav"
-        harmonic_inputs = [out_dir / f"{s}.mp3" for s in stems if s in HARMONIC_STEMS]
-        try:
-            audio.mix(harmonic_inputs, harmonic)
-        except audio.AudioError:
-            harmonic = None  # type: ignore[assignment]
+        harmonic = None
+        if song["separate"]:
+            db.update(song_id, status="processing", stage="Separando a voz e os instrumentos", error=None)
+            stems = audio.separate(src, out_dir)
+            db.update(song_id, stems=stems, stage="Analisando BPM, tom e acordes")
+            harmonic = out_dir / "_harmonic.wav"
+            try:
+                audio.mix([out_dir / f"{s}.flac" for s in stems if s in HARMONIC_STEMS], harmonic)
+            except audio.AudioError:
+                harmonic = None
+        else:
+            db.update(song_id, status="processing", stage="Convertendo", error=None)
+            stems = audio.single_track(src, out_dir)
+            db.update(song_id, stems=stems, stage="Analisando BPM, tom e acordes")
 
         result = analysis.analyze(src, harmonic)
         if harmonic is not None:

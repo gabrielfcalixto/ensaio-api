@@ -1,19 +1,50 @@
 # Ensaio API
 
-Backend do Ensaio: separa músicas em faixas (voz, bateria, baixo, guitarra, piano, outros) com Demucs
-e detecta BPM, tom e acordes com librosa.
+Backend do Ensaio: separa músicas em faixas (voz, bateria, baixo, guitarra, piano, outros), detecta
+BPM, tom e acordes, transpõe com alta qualidade e recebe gravações feitas por cima das músicas.
 
 O app (Android, iOS, Windows, Linux e macOS) fica em [ensaio-app](https://github.com/gabrielfcalixto/ensaio-app).
 
-## Por que Python
+## Qualidade
 
-O gargalo é a separação de faixas, que é inferência de rede neural. Quem decide a velocidade é a GPU
-e o PyTorch (C++/CUDA por baixo), não a linguagem da API. Uma música leva segundos na GPU, e cada
-requisição da API leva milissegundos, então Go ou Rust na API não mudariam nada perceptível.
+| Etapa | Como é feita |
+|---|---|
+| Voz | BS-RoFormer (`model_bs_roformer_ep_317_sdr_12.9755`), estado da arte em separação de voz |
+| Instrumentos | Demucs `htdemucs_6s` rodando sobre o instrumental já sem voz, com 2 passadas (`shifts`) |
+| Formato mestre | FLAC 24 bits / 44,1 kHz estéreo, sem perda |
+| Formato econômico | AAC 256 kbps, gerado a partir do mestre |
+| Mudança de tom | Signalsmith Stretch (MIT), mesma duração e sem o som metálico dos métodos simples |
+| Gravações | WAV sem perda do app, alinhadas por offset e latência, convertidas para FLAC 24 bits |
 
-Tempo médio para separar uma música de 4 min com `htdemucs_6s`:
-- GPU (RTX 3060 ou similar): 10 a 20 s
-- CPU (8 núcleos): 3 a 6 min
+Separar a voz primeiro com o RoFormer e só depois passar o Demucs no instrumental deixa a voz bem mais
+limpa e reduz o vazamento de voz nas outras faixas.
+
+O que ainda limita: guitarra e piano são as faixas mais difíceis para qualquer modelo aberto, e
+podem trazer um pouco de outros instrumentos misturados. O resultado também nunca fica melhor que o
+arquivo enviado: um MP3 de 128 kbps continua soando como MP3. Para hi-fi de verdade, envie FLAC ou WAV.
+
+### Tempo de processamento (estimativa, música de 4 min)
+
+| Modo | GPU (RTX 3060 ou similar) | CPU (8 núcleos) |
+|---|---|---|
+| `hifi` | 30 a 60 s | 15 a 30 min |
+| `demucs` | 15 a 25 s | 4 a 8 min |
+
+Na prática, o modo `hifi` pede GPU. Em CPU, use `SEPARATOR=demucs`.
+
+## Gravações por cima da música
+
+O app grava voz ou instrumento enquanto a música toca e envia para `POST /songs/{id}/takes`. O servidor:
+
+1. desconta a latência do aparelho do início do arquivo;
+2. se a música estava transposta ou mais lenta/rápida durante a gravação, converte a gravação de volta
+   para o tom e a velocidade originais (quem grava a 80% ouve a gravação certinha a 100%);
+3. coloca silêncio até o ponto da música em que a gravação começou.
+
+A gravação vira uma faixa como as outras: volume, mute, solo, tom e velocidade funcionam igual.
+
+Também dá para enviar uma gravação sozinha como música nova (`separate=false`). Ela não é
+separada, mas ganha BPM, tom e acordes, e pode receber outras gravações por cima.
 
 ## Rodando
 
@@ -24,8 +55,10 @@ docker compose up --build
 ```
 
 A API sobe em `http://localhost:8000`, com documentação interativa em `http://localhost:8000/docs`.
-Para GPU, troque `TORCH_INDEX` para `cu121`, `DEMUCS_DEVICE` para `cuda` e descomente o bloco
-`deploy` no `docker-compose.yml`.
+Os pesos dos modelos são baixados durante o build e ficam na imagem.
+
+Com GPU NVIDIA: no `docker-compose.yml`, troque `TORCH_INDEX` para `cu121` e `SEPARATOR_EXTRA` para
+`gpu`, e descomente o bloco `deploy`.
 
 ### Local
 
@@ -38,8 +71,10 @@ pip install -r requirements-dev.txt -r requirements-ml.txt
 uvicorn app.main:app --reload --host 0.0.0.0
 ```
 
-Para desenvolver o app sem esperar a separação, rode com `SEPARATOR=fake` (dispensa torch e demucs):
-ele copia o áudio original para cada faixa e faz a análise normalmente.
+Os modelos são baixados na primeira música, para a pasta `data/models`.
+
+Para desenvolver o app sem GPU e sem baixar modelos, rode com `SEPARATOR=fake` (dispensa
+`requirements-ml.txt`): o áudio original é copiado para cada faixa e todo o resto funciona normalmente.
 
 ```bash
 pip install -r requirements-dev.txt
@@ -52,40 +87,53 @@ SEPARATOR=fake uvicorn app.main:app --reload --host 0.0.0.0
 SEPARATOR=fake DATA_DIR=/tmp/ensaio-test python -m pytest -q -s tests
 ```
 
-O teste gera uma progressão C - G - Am - F a 120 BPM e confere BPM, tom, acordes, streaming com
-Range, transposição e exclusão. Roda também no GitHub Actions a cada push.
+Os testes geram áudio sintético e conferem:
+- BPM, tom e a progressão C - G - Am - F
+- mestre em FLAC 24 bits / 44,1 kHz e versão AAC
+- transposição de +2 semitons (440 Hz vira 494 Hz) sem mudar a duração
+- gravação com 150 ms de latência começando exatamente no ponto certo da música
+- gravação feita a 80% e +2 semitons convertida para a duração e a nota originais
+- a ligação das duas etapas do modo hi-fi (RoFormer, depois Demucs sobre o instrumental)
+
+Rodam também no GitHub Actions a cada push.
 
 ## Endpoints
 
 | Método | Rota | O que faz |
 |---|---|---|
-| GET | `/health` | status e faixas do modelo |
-| POST | `/songs` | envia áudio (`file`, `title` opcional) |
+| GET | `/health` | status, modelos e qualidades |
+| POST | `/songs` | envia áudio (`file`, `title` e `separate` opcionais) |
 | GET | `/songs` | lista |
-| GET | `/songs/{id}` | detalhes, análise e faixas |
+| GET | `/songs/{id}` | detalhes, análise, faixas e gravações |
 | PATCH | `/songs/{id}` | renomeia (`title`) |
 | DELETE | `/songs/{id}` | apaga tudo da música |
 | POST | `/songs/{id}/retry` | reprocessa se deu erro |
-| GET | `/songs/{id}/stems/{stem}?semitones=N` | stream da faixa, opcionalmente transposta (-12 a +12) |
+| GET | `/songs/{id}/stems/{faixa}` | stream (`quality=hifi\|standard`, `semitones=-12..12`) |
+| POST | `/songs/{id}/takes` | envia gravação (`file`, `name`, `instrument`, `offset`, `latency_ms`, `semitones`, `speed`) |
+| DELETE | `/songs/{id}/takes/{take}` | apaga gravação |
 | GET | `/songs/{id}/original` | arquivo original |
 
 ## Variáveis de ambiente
 
 | Nome | Padrão | |
 |---|---|---|
-| `SEPARATOR` | `demucs` | `fake` para desenvolvimento |
-| `DEMUCS_MODEL` | `htdemucs_6s` | `htdemucs` (4 faixas, mais rápido) ou `htdemucs_ft` (4 faixas, melhor qualidade) |
-| `DEMUCS_DEVICE` | `cpu` | `cuda` com GPU |
-| `MAX_UPLOAD_MB` | `50` | |
+| `SEPARATOR` | `hifi` | `demucs` (mais rápido) ou `fake` (desenvolvimento) |
+| `VOCAL_MODEL` | `model_bs_roformer_ep_317_sdr_12.9755.ckpt` | qualquer modelo de voz do audio-separator |
+| `INSTRUMENT_MODEL` | `htdemucs_6s.yaml` | |
+| `DEMUCS_SHIFTS` | `2` | 1 a 10: mais passadas, mais qualidade e mais tempo |
+| `STANDARD_BITRATE` | `256k` | bitrate do AAC |
+| `MAX_UPLOAD_MB` | `100` | |
 | `API_KEY` | vazio | se definido, exige header `X-API-Key` |
 | `DATA_DIR` | `./data` | uploads, faixas, cache e SQLite |
+| `MODEL_DIR` | `DATA_DIR/models` | pesos dos modelos (`/models` na imagem Docker) |
 
 ## Arquitetura
 
 ```
 FastAPI ──fila──> worker
-   │                ├─ Demucs (separação)
-   │                ├─ ffmpeg (mix harmônico e transposição)
+   │                ├─ BS-RoFormer (voz) ─> Demucs (instrumentos)
+   │                ├─ ffmpeg (FLAC, AAC, alinhamento das gravações)
+   │                ├─ Signalsmith (tom e tempo)
    │                └─ librosa (BPM, tom, acordes)
    └─ SQLite + arquivos em DATA_DIR
 ```
@@ -93,15 +141,9 @@ FastAPI ──fila──> worker
 A análise de tom e acordes roda sobre a soma de baixo, guitarra, piano e outros, sem voz e sem
 bateria, o que deixa a detecção bem mais precisa do que usar a música inteira.
 
-## Próximos passos
-
-1. Repertório: lista ordenada de músicas com o tom de cada uma salvo
-2. Letra sincronizada com Whisper
-3. Detecção de acordes com modelo treinado (BTC ou madmom) para sétimas e inversões
-4. Celery + Redis e storage S3 para produção com vários usuários
-5. Login e compartilhamento com a banda
-
 ## Licenças das dependências
 
-Demucs (MIT), librosa (ISC), FastAPI (MIT), ffmpeg (LGPL na build padrão). Nenhuma impede uso
-comercial. O Rubber Band, se usado no futuro para transposição, é GPL e exige licença comercial.
+audio-separator (MIT), Demucs (MIT), Signalsmith Stretch (MIT), librosa (ISC), FastAPI (MIT),
+ffmpeg (LGPL na build padrão). O código não impede uso comercial. Os pesos dos modelos de voz
+são publicados pela comunidade, cada um com a sua licença: confira a do modelo escolhido antes de
+lançar o app comercialmente.

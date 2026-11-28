@@ -4,3 +4,5 @@ python-multipart>=0.0.9
 librosa>=0.10.2
 soundfile>=0.12
 numpy<2.1
+# Mudança de tom de alta qualidade (Signalsmith Stretch, MIT)
+python-stretch>=0.3.1

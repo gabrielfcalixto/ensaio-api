@@ -3,15 +3,15 @@ services:
     build:
       context: .
       args:
-        TORCH_INDEX: cpu          # troque para cu121 se tiver GPU NVIDIA
-        DEMUCS_MODEL: htdemucs_6s
+        TORCH_INDEX: cpu          # cu121 com GPU NVIDIA
+        SEPARATOR_EXTRA: cpu      # gpu com GPU NVIDIA
     ports:
       - "8000:8000"
     environment:
-      SEPARATOR: demucs
-      DEMUCS_MODEL: htdemucs_6s
-      DEMUCS_DEVICE: cpu          # cuda com GPU
-      MAX_UPLOAD_MB: 50
+      SEPARATOR: hifi             # hifi (RoFormer + Demucs), demucs (mais rápido) ou fake
+      DEMUCS_SHIFTS: 2            # 1 a 10: mais passadas, mais qualidade e mais tempo
+      STANDARD_BITRATE: 256k
+      MAX_UPLOAD_MB: 100
       API_KEY: ""                 # defina para exigir o header X-API-Key
     volumes:
       - ensaio-data:/data
