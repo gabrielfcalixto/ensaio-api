@@ -33,7 +33,7 @@ def process(song_id: str) -> None:
         harmonic = None
         if song["separate"]:
             db.update(song_id, status="processing", stage="Separando a voz e os instrumentos", error=None)
-            stems = audio.separate(src, out_dir)
+            stems = audio.separate(src, out_dir, on_stage=lambda stage: db.update(song_id, stage=stage))
             db.update(song_id, stems=stems, stage="Analisando BPM, tom e acordes")
             harmonic = out_dir / "_harmonic.wav"
             try:

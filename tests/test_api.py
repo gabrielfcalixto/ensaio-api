@@ -198,7 +198,8 @@ def test_pipeline_hifi(monkeypatch, tmp_path):
         calls.append((model, Path(src).name, dict(names)))
         produced = {"vocals", "instrumental"} if model == config.VOCAL_MODEL else \
             {"drums", "bass", "guitar", "piano", "other", "vocals"}
-        lower = {k.lower(): v for k, v in names.items()}
+        # O separador remove sublinhados e pontos nas extremidades dos nomes.
+        lower = {k.lower(): v.strip("_. ") for k, v in names.items()}
         for stem in produced:
             shutil.copy(src, Path(out_dir) / f"{lower[stem]}.flac")
 
@@ -212,9 +213,49 @@ def test_pipeline_hifi(monkeypatch, tmp_path):
     stems = audio.separate(src, out)
     assert stems == config.STEMS
     assert [c[0] for c in calls] == [config.VOCAL_MODEL, config.INSTRUMENT_MODEL]
-    assert calls[1][1] == "_instrumental.flac"  # Demucs roda sobre o instrumental, não sobre a mix
+    assert calls[1][1] == "instrumental.flac"  # Demucs roda sobre o instrumental
     files = sorted(p.name for p in out.iterdir())
     assert files == sorted([f"{s}.flac" for s in stems] + [f"{s}.m4a" for s in stems])
+
+
+def test_pipeline_balanced_preserva_as_faixas_e_o_acompanhamento(monkeypatch, tmp_path):
+    stages = []
+    calls = []
+
+    def fake_model(model, src, out_dir, names):
+        calls.append((model, src.name))
+        mix, rate = sf.read(src, dtype="float32")
+        if model == config.RHYTHM_MODEL:
+            scales = {"Bass": 0.125, "Drums": 0.25, "Vocals": 0.125, "Other": 0.5}
+        else:
+            scales = {"Guitar": 0.25, "Piano": 0.125}
+        for name, scale in scales.items():
+            sf.write(out_dir / f"{names[name]}.flac", mix * scale, rate, subtype="PCM_24")
+
+    monkeypatch.setattr(config, "SEPARATOR", "balanced")
+    monkeypatch.setattr(audio, "_run_model", fake_model)
+
+    channel = np.linspace(-0.3, 0.5, 65536 + 127, dtype=np.float32)
+    samples = np.column_stack((channel, -channel))
+    src = tmp_path / "mix.wav"
+    sf.write(src, samples, config.SAMPLE_RATE, subtype="PCM_24")
+    out = tmp_path / "out"
+
+    assert audio.separate(src, out, on_stage=stages.append) == config.STEMS
+    assert calls == [(config.RHYTHM_MODEL, "mix.flac"), (config.INSTRUMENT_MODEL, "accompaniment.flac")]
+    expected = {"vocals": 0.125, "drums": 0.25, "bass": 0.125, "guitar": 0.125, "piano": 0.0625, "other": 0.3125}
+    for stem, scale in expected.items():
+        flac = out / f"{stem}.flac"
+        actual, rate = sf.read(flac, dtype="float32")
+        assert rate == config.SAMPLE_RATE
+        assert sf.info(flac).subtype == "PCM_24"
+        np.testing.assert_allclose(actual, samples * scale, atol=5e-7)
+        assert (out / f"{stem}.m4a").exists()
+    assert stages == [
+        "Separando bateria, baixo e voz (1 de 2)",
+        "Separando guitarra e piano (2 de 2)",
+        "Preparando o áudio para reprodução",
+    ]
 
 
 def test_gravacao_com_tom_e_velocidade(client, song, tmp_path):

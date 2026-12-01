@@ -9,19 +9,16 @@ O app (Android, iOS, Windows, Linux e macOS) fica em [ensaio-app](https://github
 
 | Etapa | Como é feita |
 |---|---|
-| Voz | BS-RoFormer (`model_bs_roformer_ep_317_sdr_12.9755`), estado da arte em separação de voz |
-| Instrumentos | Demucs `htdemucs_6s` rodando sobre o instrumental já sem voz, com 2 passadas (`shifts`) |
+| Separação padrão (`balanced`) | Demucs `htdemucs` para bateria, baixo e voz, seguido de `htdemucs_6s` para guitarra e piano |
+| Separação com foco em voz (`hifi`) | BS-RoFormer (`model_bs_roformer_ep_317_sdr_12.9755`) seguido de Demucs `htdemucs_6s` |
 | Formato mestre | FLAC 24 bits / 44,1 kHz estéreo, sem perda |
 | Formato econômico | AAC 256 kbps, gerado a partir do mestre |
 | Mudança de tom | Signalsmith Stretch (MIT), mesma duração e sem o som metálico dos métodos simples |
 | Gravações | WAV sem perda do app, alinhadas por offset e latência, convertidas para FLAC 24 bits |
 
-Separar a voz primeiro com o RoFormer e só depois passar o Demucs no instrumental deixa a voz bem mais
-limpa e reduz o vazamento de voz nas outras faixas.
-
-O que ainda limita: guitarra e piano são as faixas mais difíceis para qualquer modelo aberto, e
-podem trazer um pouco de outros instrumentos misturados. O resultado também nunca fica melhor que o
-arquivo enviado: um MP3 de 128 kbps continua soando como MP3. Para hi-fi de verdade, envie FLAC ou WAV.
+No modo padrão, guitarra e piano são extraídos do acompanhamento depois da separação de bateria,
+baixo e voz. A faixa Outros contém o restante desse acompanhamento. A qualidade da guitarra e do piano
+varia conforme a mistura original.
 
 ### Tempo de processamento (estimativa, música de 4 min)
 
@@ -30,7 +27,7 @@ arquivo enviado: um MP3 de 128 kbps continua soando como MP3. Para hi-fi de verd
 | `hifi` | 30 a 60 s | 15 a 30 min |
 | `demucs` | 15 a 25 s | 4 a 8 min |
 
-Na prática, o modo `hifi` pede GPU. Em CPU, use `SEPARATOR=demucs`.
+O modo `balanced` roda dois modelos Demucs. A biblioteca mostra qual etapa está em andamento.
 
 ## Gravações por cima da música
 
@@ -56,9 +53,12 @@ docker compose up --build
 
 A API sobe em `http://localhost:8000`, com documentação interativa em `http://localhost:8000/docs`.
 Os pesos dos modelos são baixados durante o build e ficam na imagem.
+O Compose usa o modo `balanced` com uma passada por modelo. Defina `SEPARATOR=demucs` para separar
+as seis faixas em uma só etapa.
 
 Com GPU NVIDIA: no `docker-compose.yml`, troque `TORCH_INDEX` para `cu121` e `SEPARATOR_EXTRA` para
-`gpu`, e descomente o bloco `deploy`.
+`gpu`, e descomente o bloco `deploy`. Para ativar as duas etapas de separação, defina
+`SEPARATOR=hifi` e `DEMUCS_SHIFTS=2` no ambiente do Compose.
 
 ### Local
 
@@ -117,7 +117,7 @@ Rodam também no GitHub Actions a cada push.
 
 | Nome | Padrão | |
 |---|---|---|
-| `SEPARATOR` | `hifi` | `demucs` (mais rápido) ou `fake` (desenvolvimento) |
+| `SEPARATOR` | `hifi` (`balanced` no Docker Compose) | `balanced`, `hifi`, `demucs` ou `fake` (desenvolvimento) |
 | `VOCAL_MODEL` | `model_bs_roformer_ep_317_sdr_12.9755.ckpt` | qualquer modelo de voz do audio-separator |
 | `INSTRUMENT_MODEL` | `htdemucs_6s.yaml` | |
 | `DEMUCS_SHIFTS` | `2` | 1 a 10: mais passadas, mais qualidade e mais tempo |

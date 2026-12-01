@@ -67,10 +67,13 @@ async def _save_upload(file: UploadFile, dest_stem: Path) -> Path:
 
 @app.get("/health")
 def health() -> dict:
+    models = {"vocals": config.VOCAL_MODEL, "instruments": config.INSTRUMENT_MODEL}
+    if config.SEPARATOR == "balanced":
+        models.update(vocals=config.RHYTHM_MODEL, rhythm=config.RHYTHM_MODEL)
     return {
         "ok": True,
         "separator": config.SEPARATOR,
-        "models": {"vocals": config.VOCAL_MODEL, "instruments": config.INSTRUMENT_MODEL},
+        "models": models,
         "stems": config.STEMS,
         "qualities": list(config.QUALITIES),
     }

@@ -8,8 +8,8 @@ services:
     ports:
       - "8000:8000"
     environment:
-      SEPARATOR: hifi             # hifi (RoFormer + Demucs), demucs (mais rápido) ou fake
-      DEMUCS_SHIFTS: 2            # 1 a 10: mais passadas, mais qualidade e mais tempo
+      SEPARATOR: ${SEPARATOR:-balanced}    # CPU: duas etapas para reduzir o vazamento
+      DEMUCS_SHIFTS: ${DEMUCS_SHIFTS:-1}    # mais passadas aumentam o tempo e a qualidade
       STANDARD_BITRATE: 256k
       MAX_UPLOAD_MB: 100
       API_KEY: ""                 # defina para exigir o header X-API-Key

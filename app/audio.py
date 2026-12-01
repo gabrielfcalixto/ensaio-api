@@ -11,7 +11,9 @@ import logging
 import shutil
 import subprocess
 import threading
+from collections.abc import Callable
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import soundfile as sf
@@ -100,7 +102,45 @@ def _run_model(model: str, src: Path, out_dir: Path, names: dict[str, str]) -> N
     sep.separate(str(src), names)
 
 
-def separate(src: Path, out_dir: Path) -> list[str]:
+def _accompaniment_remainder(work_dir: Path, accompaniment: Path) -> None:
+    """Preserva no canal Outros tudo que não foi extraído para guitarra ou piano."""
+    with (
+        sf.SoundFile(accompaniment) as source,
+        sf.SoundFile(work_dir / "guitar.flac") as guitar,
+        sf.SoundFile(work_dir / "piano.flac") as piano,
+        sf.SoundFile(work_dir / "other.flac", "w", config.SAMPLE_RATE, 2, subtype="PCM_24") as other,
+    ):
+        for block in source.blocks(blocksize=65536, dtype="float32", always_2d=True):
+            block -= guitar.read(len(block), dtype="float32", always_2d=True, fill_value=0)
+            block -= piano.read(len(block), dtype="float32", always_2d=True, fill_value=0)
+            other.write(block)
+
+
+def _separate_balanced(src: Path, out_dir: Path, on_stage: Callable[[str], None] | None) -> None:
+    with _sep_lock, TemporaryDirectory(dir=out_dir) as workspace:
+        work_dir = Path(workspace)
+        mix_path = work_dir / "mix.flac"
+        accompaniment = work_dir / "accompaniment.flac"
+        to_flac(src, mix_path)
+
+        if on_stage is not None:
+            on_stage("Separando bateria, baixo e voz (1 de 2)")
+        _run_model(config.RHYTHM_MODEL, mix_path, work_dir, {
+            "Bass": "bass", "Drums": "drums", "Vocals": "vocals", "Other": accompaniment.stem,
+        })
+
+        if on_stage is not None:
+            on_stage("Separando guitarra e piano (2 de 2)")
+        names = {stem.capitalize(): f"extra-{stem}" for stem in config.STEMS}
+        names.update(Guitar="guitar", Piano="piano")
+        _run_model(config.INSTRUMENT_MODEL, accompaniment, work_dir, names)
+
+        _accompaniment_remainder(work_dir, accompaniment)
+        for stem in config.STEMS:
+            (work_dir / f"{stem}.flac").replace(out_dir / f"{stem}.flac")
+
+
+def separate(src: Path, out_dir: Path, *, on_stage: Callable[[str], None] | None = None) -> list[str]:
     """Separa `src` e grava `<faixa>.flac` + `<faixa>.m4a` em `out_dir`. Retorna os nomes das faixas."""
     out_dir.mkdir(parents=True, exist_ok=True)
     stems = list(config.STEMS)
@@ -108,19 +148,24 @@ def separate(src: Path, out_dir: Path) -> list[str]:
     if config.SEPARATOR == "fake":
         for name in stems:
             to_flac(src, out_dir / f"{name}.flac")
+    elif config.SEPARATOR == "balanced":
+        _separate_balanced(src, out_dir, on_stage)
+        if on_stage is not None:
+            on_stage("Preparando o áudio para reprodução")
     else:
         with _sep_lock:
             if config.SEPARATOR == "hifi":
+                inst = out_dir / "instrumental.flac"
+                residual = out_dir / "residual.flac"
                 _run_model(config.VOCAL_MODEL, src, out_dir,
-                           {"Vocals": "vocals", "Instrumental": "_instrumental", "Other": "_instrumental"})
-                inst = out_dir / "_instrumental.flac"
+                           {"Vocals": "vocals", "Instrumental": inst.stem, "Other": inst.stem})
                 if not inst.exists():
                     raise AudioError("O modelo de voz não gerou o instrumental")
                 _run_model(config.INSTRUMENT_MODEL, inst, out_dir,
                            {"Drums": "drums", "Bass": "bass", "Guitar": "guitar", "Piano": "piano",
-                            "Other": "other", "Vocals": "_residual"})
+                            "Other": "other", "Vocals": residual.stem})
                 inst.unlink(missing_ok=True)
-                (out_dir / "_residual.flac").unlink(missing_ok=True)
+                residual.unlink(missing_ok=True)
             else:
                 _run_model(config.INSTRUMENT_MODEL, src, out_dir,
                            {s.capitalize(): s for s in stems})
